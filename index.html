@@ -501,9 +501,9 @@ function say(text, rate, infoId, retry, backup) {
     if (started || utter !== u) return;
     const sub = !backup && !v.localService ? deVoices().find((x) => x.localService && isGermany(x)) : null;
     if (sub) { speechSynthesis.cancel(); setTimeout(() => { if (utter === u) say(text, rate, infoId, 0, sub); }, 200); if (navigator.onLine) voiceAlert(true); }
-    else tell("Głos się nie włączył. Sprawdź głośność, wybierz inny głos albo zamknij przeglądarkę i otwórz ją ponownie.");
+    else tell(IOS ? IOS_MUTE : "Głos się nie włączył. Sprawdź głośność, wybierz inny głos albo zamknij przeglądarkę i otwórz ją ponownie.");
   };
-  u.onstart = () => { started = true; };
+  u.onstart = () => { started = true; iosMute = false; };
   u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled") failed(); };
   speechSynthesis.speak(u);
   setTimeout(failed, 4000);
@@ -960,6 +960,7 @@ function stopListen() {
    Błąd w systemie iPhone'a (bugs.webkit.org 321436): kolejne słuchanie rusza, ale nic nie słyszy.
    Pomaga: krótkie zdanie lektora tuż przed słuchaniem i NIGDY nie przerywać słuchania (stop/abort).
    Przerwane przez ucznia słuchanie samo dobiega końca, a jego wynik pomijamy. */
+let iosMute = false;                  // lektor się nie odezwał: telefon jest pewnie wyciszony
 let iosBusy = null, iosKeep = null;   // iosBusy: obietnica, że słuchanie się skończyło albo ucichło (na nią czeka lektor)
 let iosOpen = null, iosMiss = 0;      // iosOpen: słuchanie, którego iPhone jeszcze nie zamknął (zawsze najwyżej jedno); iosMiss: cisze z rzędu
 function iosListen(SR, o) {           // o: lang, phrase, voice, alts, live(), status(tekst), result(propozycje), fail(powód)
@@ -1014,15 +1015,17 @@ function iosListen(SR, o) {           // o: lang, phrase, voice, alts, live(), s
   const talk = () => {
     if (!o.live()) return;
     let went = false;
-    const go = () => { if (went) return; went = true; setTimeout(begin, 300); };
+    const go = () => { if (went) return; went = true; setTimeout(begin, 50); };   // mikrofon zaraz po lektorze (2026-12-23: było 300)
     if (!synth) return go();
     let heard = false;
     const speak = () => {
       const u = new SpeechSynthesisUtterance(o.phrase); u.lang = o.lang; if (o.voice) { u.voice = o.voice; u.lang = o.voice.lang; }
-      u.onstart = () => { heard = true; }; u.onend = u.onerror = go; iosKeep = u; synth.speak(u);
+      u.rate = 1.2; u.onstart = () => { heard = true; iosMute = false; }; u.onend = u.onerror = go; iosKeep = u; synth.speak(u);
     };
     speak();
     setTimeout(() => { if (!heard && !went && o.live() && !synth.speaking) speak(); }, 900);   // iPhone czasem gubi zdanie tuż po uciszeniu lektora
+    // wyciszony iPhone: lektor w ogóle nie rusza (bugs.webkit.org 333519), a bez niego mikrofon bywa głuchy
+    setTimeout(() => { if (!heard && !went && o.live()) { iosMute = true; o.status("mute"); } }, 3000);
     setTimeout(go, 6000);   // gdyby lektor się nie odezwał
   };
   const ready = () => {
@@ -1031,6 +1034,7 @@ function iosListen(SR, o) {           // o: lang, phrase, voice, alts, live(), s
   };
   if (iosOpen) iosOpen.join(o); else { o.status("start"); ready(); }
 }
+const IOS_MUTE = "Lektor się nie odezwał. Telefon jest chyba wyciszony. Wyłącz wyciszenie (przełącznik z boku telefonu albo Ustawienia → Dźwięki i haptyka → Tryb cichy) i zrób głośniej. Jeśli to nie pomoże, zamknij całkowicie przeglądarkę i otwórz kurs jeszcze raz.";
 const IOS_DEAF = "iPhone przestał słuchać. To błąd w systemie iPhone'a, nie Twój. Zamknij całkowicie przeglądarkę (przesuń palcem od dołu ekranu w górę i wyrzuć jej okienko), a potem otwórz kurs jeszcze raz.";
 const IOS_BLOCKED = "Brak zgody na mikrofon. Zezwól na mikrofon, gdy iPhone o to zapyta. Sprawdź też: Ustawienia → Ogólne → Klawiatura → „Włącz dyktowanie”.";
 
@@ -1050,13 +1054,13 @@ function listen(box, onText) {
   const token = micToken;
   micClick = Date.now();
   if (IOS) {
-    micBox = box;
-    const T = { listen: "🔴 Słucham… powiedz teraz po niemiecku.", check: "Sprawdzam, co usłyszałem…", wait: "Chwileczkę… kończę poprzednie słuchanie.", start: "Najpierw odezwie się lektor, potem mów Ty.", ask: "Włączam mikrofon. Jeśli iPhone zapyta o zgodę, zezwól." };
+    micBox = box; iosMute = false;
+    const T = { mute: "Nie słychać lektora. Telefon jest chyba wyciszony.", listen: "🔴 Słucham… powiedz teraz po niemiecku.", check: "Sprawdzam, co usłyszałem…", wait: "Chwileczkę… kończę poprzednie słuchanie.", start: "Najpierw odezwie się lektor, potem mów Ty.", ask: "Włączam mikrofon. Jeśli iPhone zapyta o zgodę, zezwól." };
     const close = (text) => { micBox = null; box.textContent = text; };
     return iosListen(SRC, { lang: "de-DE", phrase: "Ich höre.", voice: deVoice(), alts: 3,
       live: () => token === micToken && box.isConnected, status: (k) => { box.textContent = T[k]; },
       result: (alts) => { close(""); onText(alts); },
-      fail: (why) => close(why === "deaf" ? IOS_DEAF : /not-allowed/.test(why) ? IOS_BLOCKED : why && !/quiet|no-speech/.test(why) && why !== "network" ? "Mikrofon nie zadziałał. Kliknij 🎤 i spróbuj jeszcze raz." : why === "network" ? "Rozpoznawanie mowy potrzebuje internetu." : "Nic nie usłyszałem. Kliknij 🎤 i powiedz wyraźnie, bliżej telefonu.") });
+      fail: (why) => close(iosMute && /^(quiet|deaf|no-speech|aborted|)$/.test(why) ? IOS_MUTE : why === "deaf" ? IOS_DEAF : /not-allowed/.test(why) ? IOS_BLOCKED : why && !/quiet|no-speech/.test(why) && why !== "network" ? "Mikrofon nie zadziałał. Kliknij 🎤 i spróbuj jeszcze raz." : why === "network" ? "Rozpoznawanie mowy potrzebuje internetu." : "Nic nie usłyszałem. Kliknij 🎤 i powiedz wyraźnie, bliżej telefonu.") });
   }
   micBox = box; box.textContent = "Chwileczkę… włączam mikrofon." + (micWorked ? "" : " Jeśli przeglądarka zapyta o zgodę, kliknij „Zezwól”.");
   // Chrome potrzebuje chwili na zamknięcie poprzedniego słuchania. Nowe, włączone za szybko, bywa „głuche”.
